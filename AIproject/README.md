@@ -1,247 +1,108 @@
-# Multi-Agent Research Assistant
+# Spring Boot API
 
-An AI-powered research API that accepts research queries, orchestrates a multi-agent pipeline (Search → Scrape → Summarize → FactCheck → Analyze → Build), and returns structured reports with cited sources, confidence scores, and analyst insights.
+The API saves questions, gives each job an ID and returns the result when the worker finishes. It uses Java 25, Spring Boot 4.0.3, PostgreSQL and Redis.
 
-## Architecture
+[Start the services](../DOCKER.md) · [Python worker](../AIProject-Worker/README.md)
 
-```
-┌──────────────┐     ┌──────────────────┐     ┌─────────────────────┐
-│   Client     │────▶│  Spring Boot API  │────▶│   Redis Stream      │
-│  (cURL/App)  │◀────│  (Phase 1,9,10)   │     │  (job queue)        │
-└──────────────┘     └──────────────────┘     └──────────┬──────────┘
-                                                         │
-                                                         ▼
-                                              ┌─────────────────────┐
-                                              │  Python Worker       │
-                                              │  (Phases 3-8)        │
-                                              │  Agents Pipeline     │
-                                              └──────────┬──────────┘
-                                                         │
-                                              ┌──────────▼──────────┐
-                                              │  /internal/worker   │
-                                              │  (status/completion) │
-                                              └─────────────────────┘
-```
+## Submit a question
 
-**Spring Boot API** handles intake, auth, rate limiting, persistence, and polling.  
-**Python Worker** reads jobs from Redis, runs the agent pipeline, and calls back into Spring to report results.
-
-## Tech Stack
-
-| Layer | Technology |
-|-------|-----------|
-| Framework | Spring Boot 4.0.3 (Java 25) |
-| Database | PostgreSQL |
-| Cache / Queue | Redis (streams + rate limiting) |
-| Search | Google Custom Search API / SerpAPI |
-| LLM | LangChain4j (OpenAI, Gemini) |
-| Scraping | Jsoup (HTML → clean text) |
-| Worker Orchestration | Python (separate service) |
-| Metrics | Prometheus + Micrometer |
-
-## Workflow
-
-```
-ResearchRequest
-  → [Search Agent]     produces: List of URLs
-  → [Scraper Agent]    produces: Map of URL → CleanText
-  → [Summarizer Agent] produces: Map of URL → Summary + CombinedSummary
-  → [FactCheck Agent]  produces: ClaimMap + ConfidenceScore + Verdict
-  → [Analyst Agent]    produces: Patterns + Perspectives + Gaps (DEEP only)
-  → [ReportBuilder]    produces: Final ResearchReport
-  → Saved to DB
-  → Returned to Client
-```
-
-### Pipeline by Depth
-
-| Depth | Agents |
-|-------|--------|
-| QUICK | Search → Scrape → Summarize → BuildReport |
-| STANDARD | Search → Scrape → Summarize → FactCheck → BuildReport |
-| DEEP | Search → Scrape → Summarize → FactCheck → Analyze → BuildReport |
-
-## Getting Started
-
-### Prerequisites
-
-- JDK 25+
-- Docker (PostgreSQL + Redis)
-- Python 3.12+ (worker service)
-
-### 1. Start Infrastructure
+The following examples use the default local API port. The client routes have no login. Use sample questions on a trusted machine.
 
 ```bash
-docker run -d --name postgres -e POSTGRES_DB=research -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:17
-docker run -d --name redis -p 6379:6379 redis:7
+curl -i http://localhost:8080/api/research/send \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "query": "When does a PostgreSQL index speed up a query?",
+    "domain": "TECHNICAL",
+    "depth": "STANDARD",
+    "factCheck": true,
+    "maxSources": 5,
+    "outputFormat": "JSON"
+  }'
 ```
 
-### 2. Configure Environment
+A successful response has status `202 Accepted`. The `Location` header and `pollUrl` point to the same status route. Here are the fields to use next.
 
-```bash
-cp .env.example .env
-# Edit .env with your service credentials:
-# GROQ_API_KEY, SEARCH_API_KEY, WORKER_TOKEN, etc.
-```
-
-### 3. Run Spring Boot API
-
-```bash
-./mvnw spring-boot:run
-```
-
-### 4. Run Python Worker
-
-```bash
-cd worker/
-pip install -r requirements.txt
-python main.py
-```
-
-## API Reference
-
-### Client Endpoints
-
-Client endpoints do not require an API key. The server stores jobs under a local internal user and the Python worker uses your `GROQ_API_KEY` for LLM calls.
-
-#### Submit Research
-
-```
-POST /api/research/send
-
-{
-  "query": "effectiveness of semaglutide for weight loss",
-  "domain": "MEDICAL",
-  "depth": "STANDARD",
-  "factCheck": true,
-  "maxSources": 5,
-  "outputFormat": "JSON",
-  "trustedDomains": ["pubmed.ncbi.nlm.nih.gov"],
-  "excludeDomains": ["reddit.com"]
-}
-```
-
-Response `202 Accepted`:
 ```json
 {
-  "jobId": "uuid",
+  "jobId": "c4fe5148-7c8b-495d-97d0-263ec30bce2e",
   "status": "PENDING",
-  "estimatedTimeSeconds": 30,
-  "pollUrl": "/api/research/jobs/uuid"
+  "pollUrl": "/api/research/jobs/c4fe5148-7c8b-495d-97d0-263ec30bce2e"
 }
 ```
 
-#### Poll Job Status
+The response also includes `createdAt` and `estimatedTimeSeconds`. The estimate is fixed at 30 seconds. A job can take longer.
 
-```
-GET /api/research/jobs/{jobId}
-```
+### Request fields
 
-Response `200 OK` (while processing):
-```json
-{
-  "jobId": "uuid",
-  "status": "PROCESSING",
-  "currentStage": "SEARCHING",
-  "progressPercent": 20
-}
-```
+| Field | What to send |
+| --- | --- |
+| `query` | A question of up to 500 characters. It cannot be blank. |
+| `domain` | `GENERAL`, `TECHNICAL`, `MEDICAL`, `LEGAL` or `OTHER`. The default is `GENERAL`. |
+| `depth` | `QUICK`, `STANDARD` or `DEEP`. The default is `STANDARD`. |
+| `factCheck` | Defaults to `true`. Quick jobs always skip this step. |
+| `maxSources` | An integer from 1 to 20. The default is 5. The worker also applies a limit for each depth. |
+| `outputFormat` | Use `JSON`. The API accepts `MARKDOWN` and `PLAIN`, but the service does not pass this choice on. The report still comes back as JSON. |
 
-Response `200 OK` (when complete — includes full report):
-```json
-{
-  "jobId": "uuid",
-  "status": "COMPLETED",
-  "report": {
-    "reportId": "uuid",
-    "summary": "...",
-    "keyFindings": ["..."],
-    "sources": [...],
-    "factCheck": { ... },
-    "analystInsights": { ... },
-    "metadata": { ... }
-  }
-}
+See [ResearchRequest](src/main/java/com/ResearchAgent/AIproject/persistence/dto/ResearchRequest.java) for field checks and [ResearchRequestService](src/main/java/com/ResearchAgent/AIproject/service/ResearchRequestService.java) for the values saved with a job.
+
+## Read the result
+
+Replace the example ID with the `jobId` from your response.
+
+```bash
+JOB_ID='c4fe5148-7c8b-495d-97d0-263ec30bce2e'
+curl -i "http://localhost:8080/api/research/jobs/$JOB_ID"
 ```
 
-#### Get Report
+| Status | What to do |
+| --- | --- |
+| `PENDING` | The API saved the job. Check again later. |
+| `PROCESSING` | Read `currentStage` and `progressPercent`. |
+| `COMPLETED` | Stop polling and read `report`. |
+| `FAILED` | Stop polling and read `error.message`. |
 
-```
-GET /api/research/jobs/{jobId}/report
-```
+To fetch just the report after completion, use the same ID.
 
-Returns the full report object directly (no status wrapper).
-
-### Internal Worker Endpoints (require `X-Worker-Token` header)
-
-Called by the Python worker — not exposed to clients.
-
-| Method | Path | Purpose |
-|--------|------|---------|
-| GET | `/internal/worker/jobs/{jobId}` | Fetch job details |
-| PATCH | `/internal/worker/jobs/{jobId}/status` | Update progress |
-| POST | `/internal/worker/jobs/{jobId}/complete` | Submit completed report |
-| POST | `/internal/worker/jobs/{jobId}/fail` | Report failure |
-
-## Job State Machine
-
-```
-PENDING
-  │ orchestrator picks it up
-  ▼
-PROCESSING
-  │ stage: SEARCHING → SCRAPING → SUMMARIZING → FACT_CHECKING → ANALYZING → BUILDING
-  │ report written successfully
-  ▼
-COMPLETED
-
-  (or at any point)
-  ▼
-FAILED
+```bash
+curl -i "http://localhost:8080/api/research/jobs/$JOB_ID/report"
 ```
 
-## Failure Handling
+[ResearchReportMapper](src/main/java/com/ResearchAgent/AIproject/service/ResearchReportMapper.java) builds the summary, key findings, source list and timing details. A report can also include a claim check and deeper analysis.
 
-| Failure Point | Behavior |
-|--------------|----------|
-| Search API down | Retry once, then FAILED |
-| All URLs blocked by scraper | FAILED — insufficient sources |
-| < 2 URLs scraped | FAILED — insufficient sources |
-| LLM rate limit hit | Exponential backoff, up to 3 retries |
-| LLM API down | FAILED with message |
-| Single URL scrape fails | Skip URL, continue |
-| Single chunk LLM fails | Skip chunk, note in report |
-| FactCheck claim extraction fails | Skip FactCheck, continue with null confidence |
-| Database write fails | Log error, retry once |
-| Job timeout (120s) | Force FAILED, release resources |
+## How the API and worker share a job
 
-## Project Structure
+1. [ClientResearchController](src/main/java/com/ResearchAgent/AIproject/controller/ClientResearchController.java) accepts the question. The service assigns the shared local account and saves the job.
+2. After the database commits, [RedisJobPublisherService](src/main/java/com/ResearchAgent/AIproject/service/RedisJobPublisherService.java) sends the job ID to `research:jobs:stream`. If that step fails, the saved job can stay pending.
+3. [WorkerJobController](src/main/java/com/ResearchAgent/AIproject/controller/WorkerJobController.java) handles the worker's requests. [WorkerJobService.completeJob()](src/main/java/com/ResearchAgent/AIproject/service/WorkerJobService.java) saves the report, sources and final job status in one transaction. If one write fails, the database rolls back all three.
 
-```
-src/main/java/com/ResearchAgent/AIproject/
-├── AIprojectApplication.java
-├── auth/              # Worker token interceptor
-├── config/            # WebMVC, Redis streams
-├── controller/        # Client + Worker controllers
-├── exception/         # Global error handling
-├── persistence/
-│   ├── dto/           # Request/response objects
-│   ├── entity/        # JPA entities
-│   └── repository/    # Spring Data repositories
-├── service/           # Business logic
-└── utils/             # Parsing utilities
-```
+The [Python client](../AIProject-Worker/worker/core/java_api.py) calls these routes under `/internal/worker/jobs/{jobId}`. It sends `X-Worker-Token` on each call.
 
-## Configuration
+| Method | Path after the job ID | What the worker does |
+| --- | --- | --- |
+| GET | No extra path | Read the question and settings. |
+| PATCH | `/status` | Send the current step and progress. |
+| POST | `/complete` | Send the report and sources. |
+| POST | `/fail` | Send the reason the job failed. |
 
-All environment variables with defaults:
+## What a completed report contains
 
-| Variable | Default | Purpose |
-|----------|---------|---------|
-| `WORKER_TOKEN` | `dev-worker-secret` | Shared secret for worker API |
-| `REDIS_JOB_STREAM` | `research:jobs:stream` | Redis stream for job queue |
-| `REDIS_JOB_GROUP` | `research:workers` | Consumer group name |
-| `REDIS_DEAD_STREAM` | `research:jobs:dead` | Dead letter queue |
+| Field | What to look for |
+| --- | --- |
+| `summary` | The combined answer. |
+| `keyFindings` | Short takeaways. These are strings, with no direct link to a source yet. |
+| `sources` | Page links, titles, scrape results and page summaries when available. |
+| `metadata` | How many pages the worker selected and summarized, and how long the job took. |
+| `analystInsights` | Different views and gaps in the evidence on deep jobs, when available. |
+
+## Common errors
+
+| Response | Meaning |
+| --- | --- |
+| `400 Validation failed` | Read `details` for fields such as a blank question or an invalid source count. |
+| `400 Job not found` | Check the job ID. The current [error handler](src/main/java/com/ResearchAgent/AIproject/exception/GlobalExceptionHandler.java) maps this case to 400. |
+| `400 Report not found` | Check job status first. A pending or failed job may have no report. |
+| `401 Invalid worker token` | Check that the API and worker use the same `WORKER_TOKEN` in [local settings](../DOCKER.md). |
 
 ## License
 
