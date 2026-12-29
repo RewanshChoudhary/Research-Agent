@@ -50,7 +50,7 @@ docker compose logs --tail=80 api worker
 
 | Symptom | What to check |
 | --- | --- |
-| The worker gets a 401 from the Spring API | Check [how the token is sent](AUTHENTICATION.md). Recreate both services after changing it. |
+| The worker gets a 401 from the Spring API | Check that both services use the same `WORKER_TOKEN`. Recreate both after changing it. |
 | The model provider rejects a request | Check the provider key and model ID. They are separate from the worker token. |
 | A job stays pending | Check the API logs for a Redis error and the worker logs for the job ID. Restarting a worker may leave older messages pending. |
 | A job fails with insufficient source content | Try a broader question. The worker usually needs two readable pages. |

@@ -2,7 +2,7 @@
 
 The API saves questions, gives each job an ID and returns the result when the worker finishes. It uses Java 25, Spring Boot 4.0.3, PostgreSQL and Redis.
 
-[Start the services](../DOCKER.md) · [Authentication and worker routes](../AUTHENTICATION.md) · [Python worker](../AIProject-Worker/README.md)
+[Start the services](../DOCKER.md) · [Python worker](../AIProject-Worker/README.md)
 
 ## Submit a question
 
@@ -70,15 +70,30 @@ curl -i "http://localhost:8080/api/research/jobs/$JOB_ID/report"
 
 [ResearchReportMapper](src/main/java/com/ResearchAgent/AIproject/service/ResearchReportMapper.java) builds the summary, key findings, source list and timing details. A report can also include a claim check and deeper analysis.
 
-## How the API stores work
+## How the API and worker share a job
 
 1. [ClientResearchController](src/main/java/com/ResearchAgent/AIproject/controller/ClientResearchController.java) accepts the question. The service assigns the shared local account and saves the job.
 2. After the database commits, [RedisJobPublisherService](src/main/java/com/ResearchAgent/AIproject/service/RedisJobPublisherService.java) sends the job ID to `research:jobs:stream`. If that step fails, the saved job can stay pending.
 3. [WorkerJobController](src/main/java/com/ResearchAgent/AIproject/controller/WorkerJobController.java) handles the worker's requests. [WorkerJobService.completeJob()](src/main/java/com/ResearchAgent/AIproject/service/WorkerJobService.java) saves the report, sources and final job status in one transaction. If one write fails, the database rolls back all three.
 
-### How to prevent lost jobs
+The [Python client](../AIProject-Worker/worker/core/java_api.py) calls these routes under `/internal/worker/jobs/{jobId}`. It sends `X-Worker-Token` on each call.
 
-One improvement is to save a small “ready to send” row with the job in the same database transaction. A separate process can send that row to Redis and mark it as sent. This is called a transactional outbox. Test it by interrupting Redis after the database commit and checking that the job runs when Redis returns. Make repeat deliveries safe first.
+| Method | Path after the job ID | What the worker does |
+| --- | --- | --- |
+| GET | No extra path | Read the question and settings. |
+| PATCH | `/status` | Send the current step and progress. |
+| POST | `/complete` | Send the report and sources. |
+| POST | `/fail` | Send the reason the job failed. |
+
+## What a completed report contains
+
+| Field | What to look for |
+| --- | --- |
+| `summary` | The combined answer. |
+| `keyFindings` | Short takeaways. These are strings, with no direct link to a source yet. |
+| `sources` | Page links, titles, scrape results and page summaries when available. |
+| `metadata` | How many pages the worker selected and summarized, and how long the job took. |
+| `analystInsights` | Different views and gaps in the evidence on deep jobs, when available. |
 
 ## Common errors
 
@@ -87,7 +102,7 @@ One improvement is to save a small “ready to send” row with the job in the s
 | `400 Validation failed` | Read `details` for fields such as a blank question or an invalid source count. |
 | `400 Job not found` | Check the job ID. The current [error handler](src/main/java/com/ResearchAgent/AIproject/exception/GlobalExceptionHandler.java) maps this case to 400. |
 | `400 Report not found` | Check job status first. A pending or failed job may have no report. |
-| `401 Invalid worker token` | A worker request failed the [token check](../AUTHENTICATION.md). |
+| `401 Invalid worker token` | Check that the API and worker use the same `WORKER_TOKEN` in [local settings](../DOCKER.md). |
 
 ## License
 

@@ -2,7 +2,7 @@
 
 The worker reads a job ID from Redis, asks the Spring API for the question and sends back a report. The API handles all writes to PostgreSQL.
 
-[Start the services](../DOCKER.md) · [How the worker token works](../AUTHENTICATION.md) · [Client API](../AIproject/README.md)
+[Start the services](../DOCKER.md) · [Client API](../AIproject/README.md)
 
 ## Follow a job in the code
 
@@ -29,7 +29,7 @@ The API sets progress to 100% when it saves the report.
 
 For `STANDARD` and `DEEP`, [HyDE](worker/core/hyde.py) asks the model for up to three possible answers. It turns them into lists of numbers called embeddings and looks for similar passages in [Weaviate](worker/db/collections.py). The possible answers help find links. The worker reads the linked pages for evidence.
 
-The search step gives these links 20 extra ranking points. If the lookup fails, web search can still run. After scraping, a background task saves passages with their source URLs and the original question. Use sample questions while testing.
+The search step gives these links 20 extra ranking points. If the lookup fails, web search can still run. After scraping, a background task saves passages with their source URLs and the original question. Use a sample question for the demo.
 
 ### What the confidence score means
 
@@ -37,7 +37,7 @@ The worker extracts up to 12 claims. For each one, it finds the page with the hi
 
 If 8 of 10 claims meet the threshold, the score is 0.8. This measures word overlap. For example, “the index is useful” and “the index is not useful” score a full match because the check ignores words with three letters or fewer. Check the original sources for meaning, numbers and context.
 
-## Limits and recovery
+## Worker settings
 
 | Setting | Effect |
 | --- | --- |
@@ -48,10 +48,10 @@ If 8 of 10 claims meet the threshold, the score is 0.8. This measures word overl
 
 The [Compose file](../docker-compose.yml) passes only the settings listed under each service. For example, adding source limits to the root `.env` alone will not change the worker container.
 
-The [model client](worker/core/llm.py) retries rate limits, timeouts and connection errors. Its retry wrapper allows five attempts. Job recovery is separate. The consumer reads new entries only. It does not reclaim older pending entries or move failed jobs to a dead-letter stream.
+The [model client](worker/core/llm.py) retries rate limits, timeouts and connection errors. Its retry wrapper allows five attempts. A job can stay pending if the worker stops before it finishes.
 
-## How to improve recovery
+## How a page becomes a finding
 
-- Make repeated callbacks safe. If the API saves a report but the worker misses the reply, a later failure message should leave the completed job alone.
-- Then let a worker take over abandoned Redis messages. Limit retries and keep messages that still fail in a separate stream for review.
-- Test by stopping a worker after it reads a job. After recovery, check that the job has one final result and no duplicate sources.
+The scraper keeps the text for each URL. The summarizer writes a short summary for each page, then combines the summaries into one answer. The report builder asks the model to pull out the main findings from that answer.
+
+The final report lists sources separately. It does not say which page supports each finding. To improve this, keep the source IDs when combining summaries and carry those IDs through to the findings.
